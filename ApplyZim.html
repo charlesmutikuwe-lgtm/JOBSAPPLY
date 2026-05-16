@@ -1,0 +1,746 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ApplyZim - AI Job Application Agent</title>
+  <meta name="description" content="AI job application assistant for Zimbabwe. Generate tailored CVs, cover letters, emails and interview prep." />
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: #060a12;
+      min-height: 100%;
+    }
+    body {
+      overflow-x: hidden;
+    }
+    button, textarea, input {
+      font-family: inherit;
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+const { useState, useRef, useEffect } = React;
+
+const TABS = [
+  { id: "cv",        label: "Tailored CV",    icon: "📄" },
+  { id: "cover",     label: "Cover Letter",   icon: "✉️" },
+  { id: "email",     label: "Email",          icon: "📨" },
+  { id: "interview", label: "Interview Prep", icon: "🎯" },
+  { id: "gap",       label: "Skills Gap",     icon: "📊" },
+];
+
+const GEN_STEPS = [
+  "Reading your CV...",
+  "Scanning job requirements...",
+  "Tailoring CV with keywords...",
+  "Writing cover letter...",
+  "Crafting application email...",
+  "Preparing interview questions...",
+  "Running skills gap analysis...",
+  "Finalising your pack...",
+];
+
+const SEARCH_STEPS = [
+  "Searching Zimbabwe job boards...",
+  "Scanning careers.co.zw...",
+  "Checking LinkedIn Zimbabwe...",
+  "Scanning Facebook jobs...",
+  "Reading job postings...",
+  "Matching to your profile...",
+  "Ranking best matches...",
+];
+
+const fileToBase64 = (f) => new Promise((res, rej) => {
+  const r = new FileReader();
+  r.onload = () => res(r.result.split(",")[1]);
+  r.onerror = rej;
+  r.readAsDataURL(f);
+});
+
+const printDoc = (title, content, subtitle = "") => {
+  const safe = content.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+  const w = window.open("", "_blank");
+  w.document.write(`<!DOCTYPE html><html><head><title>${title}</title>
+  <style>
+    *{margin:0;padding:0;box-sizing:border-box}
+    body{font-family:Arial,sans-serif;font-size:11pt;line-height:1.75;color:#111;max-width:760px;margin:0 auto;padding:32px 40px}
+    h1{font-size:15pt;margin-bottom:4px}
+    .sub{font-size:10pt;color:#666;margin-bottom:24px;border-bottom:2px solid #f59e0b;padding-bottom:10px}
+    pre{white-space:pre-wrap;font-family:Arial,sans-serif;font-size:11pt;line-height:1.75}
+    .btn{display:inline-block;margin-bottom:22px;background:#f59e0b;color:#000;border:none;padding:10px 20px;font-size:12pt;font-weight:700;cursor:pointer;border-radius:6px}
+    @media print{.btn{display:none}body{padding:16px}}
+  </style></head><body>
+  <button class="btn" onclick="window.print()">🖨️ Save as PDF  (File → Print → Save as PDF)</button>
+  <h1>${title}</h1>${subtitle?`<div class="sub">${subtitle}</div>`:""}
+  <pre>${safe}</pre></body></html>`);
+  w.document.close();
+};
+
+const Glow = ({ color, size=300, top, left, right, bottom, opacity=0.08 }) => (
+  <div style={{ position:"absolute", borderRadius:"50%", width:size, height:size, background:color, filter:`blur(${size*0.45}px)`, opacity, pointerEvents:"none", top, left, right, bottom }} />
+);
+
+function ApplyZim() {
+  const [phase, setPhase] = useState("home");
+  const [cvMethod, setCvMethod]   = useState("paste");
+  const [jobMethod, setJobMethod] = useState("paste");
+  const [cvText, setCvText]   = useState("");
+  const [cvFile, setCvFile]   = useState(null);
+  const [jobText, setJobText] = useState("");
+  const [jobFile, setJobFile] = useState(null);
+  const [results, setResults] = useState(null);
+  const [activeTab, setActiveTab] = useState("cv");
+  const [searchProfile, setSearchProfile] = useState("");
+  const [searchRole,    setSearchRole]    = useState("");
+  const [searchCity,    setSearchCity]    = useState("Harare");
+  const [jobResults,    setJobResults]    = useState([]);
+  const [selectedJob,   setSelectedJob]   = useState(null);
+  const [statusStep, setStatusStep] = useState(0);
+  const [genMode,    setGenMode]    = useState("apply");
+  const [error,  setError]  = useState("");
+  const [copied, setCopied] = useState("");
+  const [history, setHistory] = useState([]);
+
+  const cvRef  = useRef(null);
+  const jobRef = useRef(null);
+
+  useEffect(() => {
+    (async () => {
+      try { const r = await window.storage.get("az-v2"); if (r) setHistory(JSON.parse(r.value)); } catch {}
+    })();
+  }, []);
+
+  useEffect(() => {
+    if (phase !== "generating") return;
+    const steps = genMode === "search" ? SEARCH_STEPS : GEN_STEPS;
+    const id = setInterval(() => setStatusStep(s => (s + 1) % steps.length), 1900);
+    return () => clearInterval(id);
+  }, [phase, genMode]);
+
+  const saveHistory = async (entry) => {
+    const updated = [entry, ...history].slice(0, 50);
+    setHistory(updated);
+    try { await window.storage.set("az-v2", JSON.stringify(updated)); } catch {}
+  };
+
+  const generate = async (prefilledJob = null) => {
+    const jobInput = prefilledJob || jobText;
+    const hasCv  = cvMethod === "paste" ? cvText.trim() : cvFile;
+    const hasJob = jobMethod === "paste" ? jobInput.trim() : jobFile;
+    if (!hasCv)  { setError("Please add your CV — paste your details or upload a file."); return; }
+    if (!hasJob) { setError("Please add the job advert — paste text or upload a screenshot."); return; }
+    setError(""); setGenMode("apply"); setStatusStep(0); setPhase("generating");
+
+    try {
+      const content = [];
+      if (cvMethod === "upload" && cvFile) {
+        const b64 = await fileToBase64(cvFile);
+        const mt  = cvFile.type;
+        if (mt === "application/pdf") content.push({ type:"document", source:{ type:"base64", media_type:"application/pdf", data:b64 } });
+        else content.push({ type:"image", source:{ type:"base64", media_type:mt, data:b64 } });
+        content.push({ type:"text", text:"The above file is the candidate's CV." });
+      } else {
+        content.push({ type:"text", text:`CANDIDATE CV / PROFILE:\n${cvText}` });
+      }
+
+      if (prefilledJob) {
+        content.push({ type:"text", text:`JOB ADVERT:\n${prefilledJob}` });
+      } else if (jobMethod === "upload" && jobFile) {
+        const b64 = await fileToBase64(jobFile);
+        content.push({ type:"image", source:{ type:"base64", media_type:jobFile.type, data:b64 } });
+        content.push({ type:"text", text:"The above image is the job advert." });
+      } else {
+        content.push({ type:"text", text:`JOB ADVERT:\n${jobInput}` });
+      }
+
+      content.push({ type:"text", text:`You are a senior career coach for the Zimbabwean job market. Create a complete tailored application pack. Return ONLY valid JSON. No markdown. No backticks.
+
+{
+  "candidateName": "full name from CV",
+  "candidateEmail": "email from CV or empty",
+  "candidatePhone": "phone from CV or empty",
+  "employerEmail": "email from job advert or empty",
+  "employerPhone": "phone from job advert or empty",
+  "jobTitle": "exact job title",
+  "company": "company name",
+  "deadline": "deadline if mentioned else empty",
+  "cv": "FULL ATS-OPTIMISED CV.\\n\\n[FULL NAME]\\n[Phone] | [Email] | [Location]\\n\\nPROFESSIONAL SUMMARY\\n4-5 sentences. Strong identity. Match advert keywords exactly. State years of experience and value proposition for this specific role.\\n\\nWORK EXPERIENCE\\n[Job Title] | [Company] | [Dates]\\n- Achievement (quantify with numbers)\\n- Achievement (use advert keywords)\\n[Repeat for each role]\\n\\nEDUCATION\\n[Qualification] | [Institution] | [Year]\\n\\nKEY SKILLS\\n[8-12 skills ordered by relevance — use exact language from advert]\\n\\nACHIEVEMENTS\\n[Notable achievements]\\n\\nREFERENCES\\nAvailable upon request.",
+  "coverLetter": "FULL PROFESSIONAL COVER LETTER.\\n\\n[Candidate Name]\\n[Phone] | [Email]\\n[Today's date]\\n\\n[Hiring Manager / HR Department]\\n[Company Name]\\n\\nDear Hiring Manager,\\n\\n[Para 1: Role you are applying for, where you saw it, strongest relevant credential. 3-4 sentences.]\\n\\n[Para 2: 2-3 most relevant experiences with specific achievements and numbers. 4-5 sentences.]\\n\\n[Para 3: Address specific requirements from advert. Show enthusiasm for company. 3-4 sentences.]\\n\\n[Para 4: Available for interview. Thank them. 2-3 sentences.]\\n\\nYours sincerely,\\n[Full Name]",
+  "email": {
+    "to": "employer email",
+    "subject": "Application for [Job Title] — [Candidate Name]",
+    "body": "Dear Hiring Team,\\n\\n[Para 1: Applying for [role] at [company]. Source. Top credential. 3 sentences.]\\n\\n[Para 2: Key achievement most relevant to this role. 2-3 sentences.]\\n\\n[Para 3: CV and cover letter attached. Available for interview. Contact details.]\\n\\nYours sincerely,\\n[Full Name]\\n[Phone] | [Email]"
+  },
+  "interviewQuestions": [
+    {"question": "Tell me about yourself.", "answer": "Full 2-min tailored answer for THIS candidate for THIS role."},
+    {"question": "Why do you want to work at [company]?", "answer": "Specific tailored answer."},
+    {"question": "What relevant experience do you have?", "answer": "STAR answer using candidate's strongest experience."},
+    {"question": "What is your greatest achievement?", "answer": "STAR answer using a real achievement from their CV."},
+    {"question": "[Key challenge specific to this role]?", "answer": "STAR tailored answer."},
+    {"question": "What are your strengths and weaknesses?", "answer": "Relevant strength + honest weakness they are improving."},
+    {"question": "Where do you see yourself in 3-5 years?", "answer": "Ambitious, realistic, starts from this role."},
+    {"question": "What salary are you expecting?", "answer": "Confident, professional — appropriate for Zimbabwe market."}
+  ],
+  "skillsGap": {
+    "matchScore": 75,
+    "strongMatches": ["4-6 requirements candidate clearly meets with CV evidence"],
+    "partialMatches": ["2-3 requirements partially met — explain gap"],
+    "gaps": ["genuine gaps or empty array"],
+    "recommendations": ["4 specific practical recommendations for Zimbabwe context"]
+  }
+}` });
+
+      const res  = await fetch("https://api.anthropic.com/v1/messages", {
+        method:"POST", headers:{ "Content-Type":"application/json" },
+        body: JSON.stringify({ model:"claude-sonnet-4-20250514", max_tokens:4000, messages:[{ role:"user", content }] }),
+      });
+      const data = await res.json();
+      const raw  = data.content?.map(b => b.text||"").join("") || "";
+      const parsed = JSON.parse(raw.replace(/```json|```/g,"").trim());
+      setResults(parsed); setPhase("results"); setActiveTab("cv");
+      await saveHistory({ id:Date.now(), type:"apply", date:new Date().toLocaleDateString("en-GB"), jobTitle:parsed.jobTitle, company:parsed.company, candidateName:parsed.candidateName, matchScore:parsed.skillsGap?.matchScore||0, employerEmail:parsed.employerEmail });
+    } catch(e) { setError("Something went wrong. Please try again."); setPhase("input"); }
+  };
+
+  const searchJobs = async () => {
+    if (!searchProfile.trim() && !searchRole.trim()) { setError("Please describe yourself or the type of role you are looking for."); return; }
+    setError(""); setGenMode("search"); setStatusStep(0); setPhase("generating");
+    try {
+      const res = await fetch("https://api.anthropic.com/v1/messages", {
+        method:"POST", headers:{ "Content-Type":"application/json" },
+        body: JSON.stringify({
+          model:"claude-sonnet-4-20250514", max_tokens:3000,
+          tools:[{ type:"web_search_20250305", name:"web_search" }],
+          messages:[{ role:"user", content:`You are a job search agent for Zimbabwe. Search the web for current job vacancies.
+
+CANDIDATE PROFILE: ${searchProfile || "Not provided"}
+LOOKING FOR: ${searchRole || "Any suitable role"}
+LOCATION: ${searchCity}
+
+Use web_search to search multiple times:
+1. "${searchRole || "jobs"} vacancy Zimbabwe ${searchCity} 2026"
+2. "${searchRole || "jobs"} careers.co.zw Zimbabwe"
+3. "${searchRole || "jobs"} Zimbabwe hiring 2026"
+
+After searching, return ONLY a valid JSON array (no markdown, no backticks):
+[{
+  "title": "job title",
+  "company": "company name",
+  "location": "city, Zimbabwe",
+  "source": "website or platform",
+  "url": "direct URL or empty string",
+  "requirements": ["req 1","req 2","req 3"],
+  "contactEmail": "email if found else empty",
+  "contactPhone": "phone if found else empty",
+  "deadline": "deadline if found else empty",
+  "salary": "salary if mentioned else empty",
+  "matchReason": "1-2 sentences why this matches the profile",
+  "matchScore": 75
+}]
+Return up to 8 jobs. Only include real jobs from search results.` }],
+        }),
+      });
+      const data = await res.json();
+      const allText = data.content?.filter(b => b.type==="text").map(b => b.text||"").join("") || "";
+      const jsonMatch = allText.replace(/```json|```/g,"").trim().match(/\[[\s\S]*\]/);
+      const jobs = jsonMatch ? JSON.parse(jsonMatch[0]) : [];
+      setJobResults(jobs); setPhase("jobresults");
+      await saveHistory({ id:Date.now(), type:"search", date:new Date().toLocaleDateString("en-GB"), role:searchRole||"General", city:searchCity, jobsFound:jobs.length });
+    } catch(e) { setError("Search failed. Please try again."); setPhase("jobsearch"); }
+  };
+
+  const copy = (text, key) => { navigator.clipboard.writeText(text); setCopied(key); setTimeout(() => setCopied(""), 2000); };
+
+  const resetApply = () => { setPhase("input"); setResults(null); setCvText(""); setCvFile(null); setJobText(""); setJobFile(null); setError(""); setSelectedJob(null); };
+
+  const applyForFound = (job) => {
+    setSelectedJob(job);
+    const jt = [`Job Title: ${job.title}`, `Company: ${job.company}`, `Location: ${job.location}`, job.contactEmail ? `Email: ${job.contactEmail}` : "", job.contactPhone ? `Phone: ${job.contactPhone}` : "", job.deadline ? `Deadline: ${job.deadline}` : "", job.salary ? `Salary: ${job.salary}` : "", "", "Requirements:", ...(job.requirements||[]).map(r=>`- ${r}`)].filter(Boolean).join("\n");
+    setJobText(jt); setJobMethod("paste"); setPhase("input");
+  };
+
+  // Shared styles
+  const S = {
+    app:  { minHeight:"100vh", background:"#060a12", fontFamily:"'Georgia','Times New Roman',serif", color:"#e2e8f0" },
+    card: { background:"rgba(255,255,255,0.02)", border:"1px solid rgba(255,255,255,0.07)", borderRadius:16, padding:22, marginBottom:14 },
+    pre:  { whiteSpace:"pre-wrap", fontFamily:"'Courier New',monospace", fontSize:13, lineHeight:1.8, color:"#e2e8f0", background:"rgba(0,0,0,0.4)", padding:20, borderRadius:12, border:"1px solid rgba(255,255,255,0.06)", margin:0 },
+    ta:   { width:"100%", boxSizing:"border-box", background:"rgba(0,0,0,0.4)", border:"1px solid rgba(255,255,255,0.08)", borderRadius:12, color:"#e2e8f0", padding:16, fontSize:13, fontFamily:"'Courier New',monospace", lineHeight:1.65, resize:"vertical", outline:"none" },
+  };
+
+  const Header = ({ sub, onBack }) => (
+    <div style={{ background:"rgba(6,10,18,0.97)", backdropFilter:"blur(20px)", borderBottom:"1px solid rgba(255,255,255,0.06)", padding:"14px 18px", display:"flex", alignItems:"center", justifyContent:"space-between", position:"sticky", top:0, zIndex:100 }}>
+      <div style={{ display:"flex", alignItems:"center", gap:10 }}>
+        {onBack && <button onClick={onBack} style={{ background:"transparent", border:"none", color:"#475569", fontSize:22, cursor:"pointer", padding:"0 10px 0 0", lineHeight:1 }}>←</button>}
+        <div style={{ background:"linear-gradient(135deg,#f59e0b,#ef4444)", borderRadius:10, width:34, height:34, display:"flex", alignItems:"center", justifyContent:"center", fontSize:17 }}>💼</div>
+        <div>
+          <div style={{ fontSize:15, fontWeight:900, color:"#f1f5f9", letterSpacing:"-0.02em" }}>ApplyZim</div>
+          <div style={{ fontSize:11, color:"#334155" }}>{sub}</div>
+        </div>
+      </div>
+      {history.length > 0 && (
+        <button onClick={() => setPhase("history")} style={{ background:"rgba(255,255,255,0.04)", border:"1px solid rgba(255,255,255,0.08)", color:"#64748b", borderRadius:8, padding:"6px 12px", fontSize:12, cursor:"pointer", fontFamily:"inherit" }}>
+          📋 {history.length}
+        </button>
+      )}
+    </div>
+  );
+
+  const CopyBtn = ({ text, id }) => (
+    <button onClick={() => copy(text, id)} style={{ background:copied===id?"rgba(34,197,94,0.15)":"rgba(255,255,255,0.06)", color:copied===id?"#4ade80":"#64748b", border:`1px solid ${copied===id?"rgba(34,197,94,0.35)":"rgba(255,255,255,0.09)"}`, borderRadius:8, padding:"5px 14px", fontSize:12, cursor:"pointer", fontFamily:"inherit", transition:"all 0.2s", whiteSpace:"nowrap", fontWeight:copied===id?700:400 }}>
+      {copied===id ? "✓ Copied!" : "Copy"}
+    </button>
+  );
+
+  const PdfBtn = ({ title, content, subtitle }) => (
+    <button onClick={() => printDoc(title, content, subtitle)} style={{ background:"rgba(96,165,250,0.1)", border:"1px solid rgba(96,165,250,0.25)", color:"#60a5fa", borderRadius:8, padding:"5px 14px", fontSize:12, cursor:"pointer", fontFamily:"inherit", whiteSpace:"nowrap" }}>
+      🖨️ PDF
+    </button>
+  );
+
+  const Toggle = ({ value, onChange, options }) => (
+    <div style={{ display:"flex", background:"rgba(0,0,0,0.3)", borderRadius:10, padding:4, gap:4, marginBottom:16 }}>
+      {options.map(([val,label]) => (
+        <button key={val} onClick={() => onChange(val)} style={{ flex:1, background:value===val?"rgba(245,158,11,0.18)":"transparent", border:`1px solid ${value===val?"rgba(245,158,11,0.45)":"transparent"}`, color:value===val?"#fbbf24":"#475569", borderRadius:8, padding:"9px 6px", fontSize:13, cursor:"pointer", fontFamily:"inherit", fontWeight:value===val?700:400, transition:"all 0.15s" }}>
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+
+  const DropZone = ({ file, inputRef, accept, icon, label, sublabel, onChange }) => (
+    <>
+      <input type="file" accept={accept} ref={inputRef} style={{ display:"none" }} onChange={e => onChange(e.target.files[0])} />
+      <div onClick={() => inputRef.current?.click()} style={{ border:`2px dashed ${file?"#4ade80":"rgba(255,255,255,0.14)"}`, borderRadius:14, padding:"32px 20px", display:"flex", flexDirection:"column", alignItems:"center", gap:10, cursor:"pointer", textAlign:"center", background:file?"rgba(34,197,94,0.04)":"rgba(255,255,255,0.01)", transition:"all 0.2s" }}>
+        <span style={{ fontSize:38 }}>{file ? "✅" : icon}</span>
+        <div style={{ color:file?"#4ade80":"#94a3b8", fontWeight:700, fontSize:14 }}>{file ? file.name : label}</div>
+        <div style={{ fontSize:12, color:"#334155", fontFamily:"'Courier New',monospace" }}>{file ? "Tap to change file" : sublabel}</div>
+      </div>
+    </>
+  );
+
+  const BigBtn = ({ children, onClick, color="orange" }) => (
+    <button onClick={onClick} style={{ width:"100%", background: color==="blue" ? "linear-gradient(135deg,#3b82f6,#1d4ed8)" : "linear-gradient(135deg,#f59e0b,#ef4444)", color:"#fff", border:"none", borderRadius:16, padding:"19px 24px", fontSize:17, fontWeight:900, cursor:"pointer", fontFamily:"'Georgia',serif", boxShadow:`0 8px 32px ${color==="blue"?"rgba(59,130,246,0.22)":"rgba(245,158,11,0.22)"}` }}>
+      {children}
+    </button>
+  );
+
+  const MatchBadge = ({ score }) => {
+    const col = score>=70?"#4ade80":score>=50?"#f59e0b":"#ef4444";
+    return <div style={{ textAlign:"center" }}><div style={{ fontSize:20, fontWeight:900, color:col, lineHeight:1 }}>{score}%</div><div style={{ fontSize:10, color:"#334155", fontFamily:"'Courier New',monospace" }}>{score>=70?"Strong":score>=50?"Good":"Partial"}</div></div>;
+  };
+
+  // ── HOME ─────────────────────────────────────────────────────────────────────
+  if (phase === "home") return (
+    <div style={{ ...S.app, overflow:"hidden", position:"relative" }}>
+      <Glow color="#f59e0b" size={400} top={-80} left={-80} opacity={0.07} />
+      <Glow color="#ef4444" size={300} top={200} right={-60} opacity={0.06} />
+      <Glow color="#3b82f6" size={250} bottom={80} left={80} opacity={0.05} />
+      <Header sub="AI Job Application Agent" />
+      <div style={{ maxWidth:580, margin:"0 auto", padding:"36px 20px 80px", position:"relative", zIndex:1 }}>
+
+        <div style={{ textAlign:"center", marginBottom:36 }}>
+          <div style={{ display:"inline-flex", alignItems:"center", gap:8, background:"rgba(245,158,11,0.08)", border:"1px solid rgba(245,158,11,0.25)", borderRadius:100, padding:"5px 16px", fontSize:11, color:"#f59e0b", fontWeight:700, letterSpacing:"0.08em", textTransform:"uppercase", marginBottom:20, fontFamily:"'Courier New',monospace" }}>
+            ⚡ Powered by AI · Built for Zimbabwe
+          </div>
+          <h1 style={{ fontSize:"clamp(28px,8vw,48px)", fontWeight:900, color:"#f8fafc", margin:"0 0 14px", lineHeight:1.1, letterSpacing:"-0.03em" }}>
+            Apply Smarter.<br/>
+            <span style={{ background:"linear-gradient(135deg,#f59e0b,#ef4444)", WebkitBackgroundClip:"text", WebkitTextFillColor:"transparent" }}>Get Hired Faster.</span>
+          </h1>
+          <p style={{ fontSize:14, color:"#64748b", lineHeight:1.8, margin:0, fontFamily:"'Courier New',monospace" }}>
+            Upload your CV. Add any job advert.<br/>Complete application pack in 60 seconds.
+          </p>
+        </div>
+
+        {/* Two paths */}
+        <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:14, marginBottom:26 }}>
+          <button onClick={() => setPhase("input")} style={{ background:"linear-gradient(160deg,rgba(245,158,11,0.1),rgba(245,158,11,0.03))", border:"1px solid rgba(245,158,11,0.28)", borderRadius:18, padding:"22px 18px", cursor:"pointer", textAlign:"left", display:"flex", flexDirection:"column", gap:12 }}>
+            <span style={{ fontSize:30 }}>✍️</span>
+            <div style={{ fontSize:15, fontWeight:900, color:"#f1f5f9" }}>Apply for a Job</div>
+            <div style={{ fontSize:12, color:"#64748b", fontFamily:"'Courier New',monospace", lineHeight:1.6 }}>Upload CV + paste or screenshot a job advert. Get your full pack instantly.</div>
+            <div style={{ background:"linear-gradient(135deg,#f59e0b,#d97706)", color:"#000", borderRadius:8, padding:"7px 14px", fontSize:13, fontWeight:800, display:"inline-block", alignSelf:"flex-start" }}>Start →</div>
+          </button>
+          <button onClick={() => setPhase("jobsearch")} style={{ background:"linear-gradient(160deg,rgba(96,165,250,0.1),rgba(96,165,250,0.03))", border:"1px solid rgba(96,165,250,0.25)", borderRadius:18, padding:"22px 18px", cursor:"pointer", textAlign:"left", display:"flex", flexDirection:"column", gap:12 }}>
+            <span style={{ fontSize:30 }}>🔍</span>
+            <div style={{ fontSize:15, fontWeight:900, color:"#f1f5f9" }}>Find Jobs for Me</div>
+            <div style={{ fontSize:12, color:"#64748b", fontFamily:"'Courier New',monospace", lineHeight:1.6 }}>Tell me your skills. AI searches Zimbabwe job boards and finds matching vacancies.</div>
+            <div style={{ background:"rgba(96,165,250,0.12)", color:"#60a5fa", border:"1px solid rgba(96,165,250,0.3)", borderRadius:8, padding:"7px 14px", fontSize:13, fontWeight:800, display:"inline-block", alignSelf:"flex-start" }}>Search →</div>
+          </button>
+        </div>
+
+        {/* What you get */}
+        <div style={{ marginBottom:28 }}>
+          <div style={{ fontSize:11, color:"#1e293b", fontFamily:"'Courier New',monospace", letterSpacing:"0.1em", textTransform:"uppercase", marginBottom:12, textAlign:"center" }}>What you get in 60 seconds</div>
+          <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:8 }}>
+            {[["📄","Tailored CV","ATS-optimised with job keywords"],["✉️","Cover Letter","Professional, company-specific"],["📨","Ready Email","Opens in your email app to send"],["🎯","Interview Prep","8 questions + full model answers"],["📊","Skills Gap Report","Match score & what to improve"],["🖨️","PDF Export","Download & print your CV anytime"]].map(([icon,t,d]) => (
+              <div key={t} style={{ display:"flex", gap:10, alignItems:"flex-start", background:"rgba(255,255,255,0.02)", border:"1px solid rgba(255,255,255,0.05)", borderRadius:12, padding:"12px 14px" }}>
+                <span style={{ fontSize:18, flexShrink:0 }}>{icon}</span>
+                <div><div style={{ fontSize:13, fontWeight:700, color:"#f1f5f9" }}>{t}</div><div style={{ fontSize:11, color:"#334155", fontFamily:"'Courier New',monospace", marginTop:2 }}>{d}</div></div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <BigBtn onClick={() => setPhase("input")}>⚡ Apply for a Job Now →</BigBtn>
+        <div style={{ textAlign:"center", marginTop:12, fontSize:12, color:"#1e293b", fontFamily:"'Courier New',monospace" }}>Free · No account needed · Works on any phone</div>
+        {history.length > 0 && <button onClick={() => setPhase("history")} style={{ width:"100%", marginTop:10, background:"transparent", border:"1px solid rgba(255,255,255,0.06)", color:"#334155", borderRadius:12, padding:"12px", fontSize:13, cursor:"pointer", fontFamily:"inherit" }}>📋 View History ({history.length} activities)</button>}
+      </div>
+      <style>{`@keyframes spin{from{transform:rotate(0)}to{transform:rotate(360deg)}}`}</style>
+    </div>
+  );
+
+  // ── INPUT ────────────────────────────────────────────────────────────────────
+  if (phase === "input") return (
+    <div style={S.app}>
+      <Header sub="New Application" onBack={() => setPhase("home")} />
+      <div style={{ maxWidth:620, margin:"0 auto", padding:"24px 16px 100px" }}>
+        {selectedJob && <div style={{ background:"rgba(96,165,250,0.08)", border:"1px solid rgba(96,165,250,0.2)", borderRadius:12, padding:"12px 18px", marginBottom:16, fontSize:13, color:"#93c5fd", fontFamily:"'Courier New',monospace" }}>🔗 Job pre-loaded: <strong style={{ color:"#f1f5f9" }}>{selectedJob.title}</strong> at {selectedJob.company}</div>}
+
+        <div style={S.card}>
+          <div style={{ display:"flex", gap:14, alignItems:"center", marginBottom:18 }}>
+            <div style={{ background:"linear-gradient(135deg,#f59e0b,#d97706)", borderRadius:"50%", width:32, height:32, display:"flex", alignItems:"center", justifyContent:"center", fontWeight:900, fontSize:14, color:"#000", flexShrink:0 }}>1</div>
+            <div><div style={{ fontSize:16, fontWeight:800, color:"#f1f5f9" }}>Your CV / Profile</div><div style={{ fontSize:12, color:"#475569", fontFamily:"'Courier New',monospace" }}>Upload a file, or type your details below</div></div>
+          </div>
+          <Toggle value={cvMethod} onChange={v => { setCvMethod(v); setCvFile(null); }} options={[["paste","✏️ Type or Paste"],["upload","📎 Upload PDF / Image"]]} />
+          {cvMethod==="paste"
+            ? <textarea value={cvText} onChange={e=>setCvText(e.target.value)} rows={9} placeholder={"Name: Tendai Moyo\nPhone: +263 77 xxx xxxx\nEmail: tendai@email.com\n\nEXPERIENCE\n- Job Title | Company | 2022-2025\n  What you did and achieved\n\nEDUCATION\n- Degree | University | Year\n\nSKILLS\nList your skills here..."} style={S.ta} />
+            : <DropZone file={cvFile} inputRef={cvRef} accept=".pdf,.jpg,.jpeg,.png" icon="📄" label="Tap to upload your CV" sublabel="PDF, JPG or PNG — any format" onChange={setCvFile} />}
+        </div>
+
+        <div style={S.card}>
+          <div style={{ display:"flex", gap:14, alignItems:"center", marginBottom:18 }}>
+            <div style={{ background:"linear-gradient(135deg,#f59e0b,#d97706)", borderRadius:"50%", width:32, height:32, display:"flex", alignItems:"center", justifyContent:"center", fontWeight:900, fontSize:14, color:"#000", flexShrink:0 }}>2</div>
+            <div><div style={{ fontSize:16, fontWeight:800, color:"#f1f5f9" }}>Job Advert</div><div style={{ fontSize:12, color:"#475569", fontFamily:"'Courier New',monospace" }}>Screenshot from WhatsApp / Facebook / TikTok, or paste the text</div></div>
+          </div>
+          <Toggle value={jobMethod} onChange={v => { setJobMethod(v); setJobFile(null); }} options={[["paste","✏️ Paste Text"],["upload","📸 Upload Screenshot"]]} />
+          {jobMethod==="paste"
+            ? <textarea value={jobText} onChange={e=>setJobText(e.target.value)} rows={7} placeholder={"Company: Acme Corp\nJob Title: Marketing Officer\nEmail: hr@acme.co.zw\nDeadline: 30 June 2026\n\nRequirements:\n- 2+ years experience\n- Social media skills..."} style={S.ta} />
+            : <DropZone file={jobFile} inputRef={jobRef} accept=".jpg,.jpeg,.png,.webp" icon="📸" label="Upload job advert screenshot" sublabel="WhatsApp, Facebook, TikTok, newspaper — any image" onChange={setJobFile} />}
+        </div>
+
+        {error && <div style={{ background:"rgba(239,68,68,0.08)", border:"1px solid rgba(239,68,68,0.25)", borderRadius:12, padding:"12px 18px", fontSize:13, color:"#fca5a5", marginBottom:14, fontFamily:"'Courier New',monospace" }}>⚠️ {error}</div>}
+        <BigBtn onClick={() => generate()}>⚡ Generate My Application Pack</BigBtn>
+        <div style={{ textAlign:"center", marginTop:12, fontSize:12, color:"#1e293b", fontFamily:"'Courier New',monospace" }}>Takes 30–60 seconds · Completely free</div>
+      </div>
+      <style>{`textarea::placeholder{color:#1e293b!important}`}</style>
+    </div>
+  );
+
+  // ── JOB SEARCH ───────────────────────────────────────────────────────────────
+  if (phase === "jobsearch") return (
+    <div style={S.app}>
+      <Header sub="Find Jobs for Me" onBack={() => setPhase("home")} />
+      <div style={{ maxWidth:600, margin:"0 auto", padding:"28px 16px 100px" }}>
+        <div style={{ textAlign:"center", marginBottom:28 }}>
+          <div style={{ fontSize:40, marginBottom:14 }}>🔍</div>
+          <h2 style={{ fontSize:22, fontWeight:900, color:"#f1f5f9", margin:"0 0 10px", letterSpacing:"-0.02em" }}>Find Matching Jobs</h2>
+          <p style={{ fontSize:14, color:"#64748b", fontFamily:"'Courier New',monospace", margin:0, lineHeight:1.7 }}>Tell me your skills. AI searches Zimbabwe job boards and finds vacancies that match you.</p>
+        </div>
+
+        <div style={S.card}>
+          <label style={{ display:"block", fontSize:12, color:"#f59e0b", fontFamily:"'Courier New',monospace", letterSpacing:"0.07em", textTransform:"uppercase", marginBottom:8 }}>What type of job are you looking for?</label>
+          <textarea value={searchRole} onChange={e=>setSearchRole(e.target.value)} rows={2} placeholder="e.g. Digital Marketing Officer, Accountant, Software Developer, Teacher, Nurse, Sales Manager..." style={S.ta} />
+        </div>
+
+        <div style={S.card}>
+          <label style={{ display:"block", fontSize:12, color:"#f59e0b", fontFamily:"'Courier New',monospace", letterSpacing:"0.07em", textTransform:"uppercase", marginBottom:8 }}>Your skills & experience (helps matching)</label>
+          <textarea value={searchProfile} onChange={e=>setSearchProfile(e.target.value)} rows={5} placeholder={"e.g. 3 years digital marketing. Skills: social media, Google Ads, Canva. BSc Marketing from UZ. Looking for mid-level marketing role. Open to remote work."} style={S.ta} />
+        </div>
+
+        <div style={S.card}>
+          <label style={{ display:"block", fontSize:12, color:"#f59e0b", fontFamily:"'Courier New',monospace", letterSpacing:"0.07em", textTransform:"uppercase", marginBottom:10 }}>Preferred location</label>
+          <div style={{ display:"flex", flexWrap:"wrap", gap:8 }}>
+            {["Harare","Bulawayo","Mutare","Gweru","Masvingo","Anywhere in Zimbabwe","Remote / Work from Home"].map(city => (
+              <button key={city} onClick={() => setSearchCity(city)} style={{ background:searchCity===city?"rgba(245,158,11,0.18)":"rgba(255,255,255,0.04)", border:`1px solid ${searchCity===city?"rgba(245,158,11,0.45)":"rgba(255,255,255,0.08)"}`, color:searchCity===city?"#fbbf24":"#64748b", borderRadius:100, padding:"7px 16px", fontSize:13, cursor:"pointer", fontFamily:"inherit", fontWeight:searchCity===city?700:400, transition:"all 0.15s" }}>
+                {city}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {error && <div style={{ background:"rgba(239,68,68,0.08)", border:"1px solid rgba(239,68,68,0.25)", borderRadius:12, padding:"12px 18px", fontSize:13, color:"#fca5a5", marginBottom:14, fontFamily:"'Courier New',monospace" }}>⚠️ {error}</div>}
+        <BigBtn onClick={searchJobs} color="blue">🔍 Search for Jobs Now →</BigBtn>
+        <div style={{ textAlign:"center", marginTop:12, fontSize:12, color:"#1e293b", fontFamily:"'Courier New',monospace" }}>Searches live job boards · 30–60 seconds</div>
+      </div>
+      <style>{`textarea::placeholder{color:#1e293b!important}`}</style>
+    </div>
+  );
+
+  // ── GENERATING ───────────────────────────────────────────────────────────────
+  if (phase === "generating") {
+    const isSearch = genMode === "search";
+    const steps = isSearch ? SEARCH_STEPS : GEN_STEPS;
+    const accent = isSearch ? "#3b82f6" : "#f59e0b";
+    return (
+      <div style={{ ...S.app, display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center", minHeight:"100vh", padding:24, position:"relative", overflow:"hidden" }}>
+        <Glow color={accent} size={400} top="30%" left="50%" opacity={0.1} />
+        <div style={{ textAlign:"center", maxWidth:420, position:"relative", zIndex:1 }}>
+          <div style={{ fontSize:56, marginBottom:24 }}>{isSearch ? "🔍" : "⚡"}</div>
+          <div style={{ fontSize:22, fontWeight:900, color:"#f8fafc", marginBottom:10, letterSpacing:"-0.02em" }}>{isSearch ? "Searching Zimbabwe Jobs..." : "Building Your Pack..."}</div>
+          <div style={{ fontSize:14, color:accent, marginBottom:36, fontFamily:"'Courier New',monospace", minHeight:22 }}>{steps[statusStep]}</div>
+          <div style={{ display:"flex", flexDirection:"column", gap:9 }}>
+            {steps.slice(0,-1).map((s,i) => {
+              const done=i<statusStep, active=i===statusStep;
+              return (
+                <div key={i} style={{ display:"flex", alignItems:"center", gap:14, padding:"10px 16px", background:done?"rgba(34,197,94,0.05)":active?`rgba(${isSearch?"59,130,246":"245,158,11"},0.07)`:"rgba(255,255,255,0.02)", border:`1px solid ${done?"rgba(34,197,94,0.18)":active?`rgba(${isSearch?"59,130,246":"245,158,11"},0.25)`:"rgba(255,255,255,0.04)"}`, borderRadius:10, transition:"all 0.4s" }}>
+                  <div style={{ width:20, height:20, flexShrink:0, display:"flex", alignItems:"center", justifyContent:"center" }}>
+                    {done   ? <span style={{ color:"#4ade80", fontSize:15 }}>✓</span>
+                    : active ? <div style={{ width:17, height:17, borderRadius:"50%", border:`2px solid ${accent}`, borderTopColor:"transparent", animation:"spin 0.7s linear infinite" }} />
+                    :          <div style={{ width:7, height:7, borderRadius:"50%", background:"rgba(255,255,255,0.08)" }} />}
+                  </div>
+                  <span style={{ fontSize:13, color:done?"#4ade80":active?(isSearch?"#93c5fd":"#fbbf24"):"#2d3748", transition:"color 0.4s" }}>{s}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+        <style>{`@keyframes spin{from{transform:rotate(0)}to{transform:rotate(360deg)}}`}</style>
+      </div>
+    );
+  }
+
+  // ── JOB RESULTS ──────────────────────────────────────────────────────────────
+  if (phase === "jobresults") return (
+    <div style={S.app}>
+      <Header sub={`${jobResults.length} jobs found`} onBack={() => setPhase("jobsearch")} />
+      <div style={{ maxWidth:680, margin:"0 auto", padding:"24px 16px 100px" }}>
+        <div style={{ background:"linear-gradient(135deg,rgba(59,130,246,0.1),rgba(59,130,246,0.04))", border:"1px solid rgba(59,130,246,0.2)", borderRadius:14, padding:"14px 18px", marginBottom:24 }}>
+          <div style={{ color:"#60a5fa", fontSize:11, fontWeight:700, letterSpacing:"0.1em", textTransform:"uppercase", marginBottom:4, fontFamily:"'Courier New',monospace" }}>🔍 Search Complete</div>
+          <div style={{ fontSize:17, fontWeight:900, color:"#f1f5f9" }}>{jobResults.length} Jobs Found</div>
+          <div style={{ color:"#475569", fontSize:13, marginTop:3 }}>{searchRole||"Matching roles"} · {searchCity}</div>
+        </div>
+
+        {jobResults.length === 0
+          ? <div style={{ textAlign:"center", padding:"48px 20px", color:"#334155", fontFamily:"'Courier New',monospace" }}>
+              <div style={{ fontSize:40, marginBottom:16 }}>😔</div>
+              <div style={{ fontSize:16, color:"#64748b", marginBottom:8 }}>No jobs found right now.</div>
+              <div style={{ fontSize:13 }}>Try different keywords or a broader location.</div>
+              <button onClick={() => setPhase("jobsearch")} style={{ marginTop:20, background:"rgba(59,130,246,0.15)", border:"1px solid rgba(59,130,246,0.3)", color:"#60a5fa", borderRadius:10, padding:"10px 24px", fontSize:14, cursor:"pointer", fontFamily:"inherit", fontWeight:700 }}>Search Again</button>
+            </div>
+          : <div style={{ display:"flex", flexDirection:"column", gap:14 }}>
+              {jobResults.map((job, i) => (
+                <div key={i} style={{ background:"rgba(255,255,255,0.02)", border:"1px solid rgba(255,255,255,0.07)", borderRadius:16, padding:20 }}>
+                  <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", gap:14, marginBottom:12 }}>
+                    <div style={{ flex:1 }}>
+                      <div style={{ fontSize:17, fontWeight:900, color:"#f1f5f9", marginBottom:4 }}>{job.title}</div>
+                      <div style={{ fontSize:14, color:"#64748b" }}>{job.company}</div>
+                      <div style={{ display:"flex", flexWrap:"wrap", gap:7, marginTop:10 }}>
+                        <span style={{ background:"rgba(255,255,255,0.04)", border:"1px solid rgba(255,255,255,0.07)", borderRadius:100, padding:"3px 12px", fontSize:11, color:"#475569", fontFamily:"'Courier New',monospace" }}>📍 {job.location}</span>
+                        {job.source && <span style={{ background:"rgba(59,130,246,0.08)", border:"1px solid rgba(59,130,246,0.15)", borderRadius:100, padding:"3px 12px", fontSize:11, color:"#60a5fa", fontFamily:"'Courier New',monospace" }}>🌐 {job.source}</span>}
+                        {job.deadline && <span style={{ background:"rgba(245,158,11,0.08)", border:"1px solid rgba(245,158,11,0.2)", borderRadius:100, padding:"3px 12px", fontSize:11, color:"#f59e0b", fontFamily:"'Courier New',monospace" }}>⏰ {job.deadline}</span>}
+                        {job.salary && <span style={{ background:"rgba(34,197,94,0.08)", border:"1px solid rgba(34,197,94,0.2)", borderRadius:100, padding:"3px 12px", fontSize:11, color:"#4ade80", fontFamily:"'Courier New',monospace" }}>💰 {job.salary}</span>}
+                      </div>
+                    </div>
+                    <MatchBadge score={job.matchScore||70} />
+                  </div>
+                  {job.requirements?.length > 0 && (
+                    <div style={{ marginBottom:12 }}>
+                      <div style={{ fontSize:11, color:"#334155", textTransform:"uppercase", letterSpacing:"0.07em", marginBottom:8, fontFamily:"'Courier New',monospace" }}>Requirements</div>
+                      <div style={{ display:"flex", flexWrap:"wrap", gap:6 }}>
+                        {job.requirements.slice(0,4).map((r,ri) => <span key={ri} style={{ background:"rgba(255,255,255,0.04)", border:"1px solid rgba(255,255,255,0.07)", borderRadius:100, padding:"3px 12px", fontSize:12, color:"#94a3b8", fontFamily:"'Courier New',monospace" }}>{r}</span>)}
+                      </div>
+                    </div>
+                  )}
+                  {job.matchReason && <div style={{ background:"rgba(34,197,94,0.05)", border:"1px solid rgba(34,197,94,0.12)", borderRadius:10, padding:"10px 14px", fontSize:13, color:"#86efac", fontFamily:"'Courier New',monospace", lineHeight:1.6, marginBottom:12 }}>✓ {job.matchReason}</div>}
+                  <div style={{ display:"flex", gap:10, flexWrap:"wrap" }}>
+                    <button onClick={() => applyForFound(job)} style={{ flex:1, minWidth:160, background:"linear-gradient(135deg,#f59e0b,#d97706)", color:"#000", border:"none", borderRadius:10, padding:"11px 18px", fontSize:13, fontWeight:900, cursor:"pointer", fontFamily:"inherit" }}>✍️ Apply for This Job</button>
+                    {job.url && <a href={job.url} target="_blank" rel="noreferrer" style={{ background:"rgba(255,255,255,0.05)", border:"1px solid rgba(255,255,255,0.1)", color:"#94a3b8", borderRadius:10, padding:"11px 16px", fontSize:13, textDecoration:"none", fontFamily:"inherit", whiteSpace:"nowrap" }}>View Post →</a>}
+                    {job.contactEmail && <a href={`mailto:${job.contactEmail}`} style={{ background:"rgba(96,165,250,0.08)", border:"1px solid rgba(96,165,250,0.2)", color:"#60a5fa", borderRadius:10, padding:"11px 16px", fontSize:13, textDecoration:"none", fontFamily:"'Courier New',monospace", whiteSpace:"nowrap" }}>📧 Email</a>}
+                  </div>
+                </div>
+              ))}
+            </div>
+        }
+        <button onClick={() => setPhase("jobsearch")} style={{ width:"100%", marginTop:20, background:"transparent", border:"1px solid rgba(59,130,246,0.2)", color:"#475569", borderRadius:14, padding:"14px", fontSize:14, cursor:"pointer", fontFamily:"inherit" }}>🔍 Search Again</button>
+      </div>
+    </div>
+  );
+
+  // ── RESULTS ──────────────────────────────────────────────────────────────────
+  if (phase === "results" && results) {
+    const r = results;
+    const shareText = `Application Pack — ${r.jobTitle} at ${r.company}\nMatch Score: ${r.skillsGap?.matchScore||0}%\n\nGenerated with ApplyZim · AI Job Application Agent`;
+
+    const renderTab = () => {
+      if (activeTab === "cv") return (
+        <>
+          <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", flexWrap:"wrap", gap:10, marginBottom:14 }}>
+            <span style={{ color:"#f59e0b", fontSize:12, fontWeight:700, letterSpacing:"0.08em", textTransform:"uppercase" }}>📄 Tailored CV — ATS Optimised</span>
+            <div style={{ display:"flex", gap:8 }}><CopyBtn text={r.cv} id="cv" /><PdfBtn title={`CV — ${r.candidateName||""}`} content={r.cv} subtitle={`${r.jobTitle} · ${r.company}`} /></div>
+          </div>
+          <pre style={S.pre}>{r.cv}</pre>
+          <div style={{ marginTop:10, fontSize:12, color:"#1e293b", fontFamily:"'Courier New',monospace" }}>💡 Tap 🖨️ PDF → a new page opens → click "Save as PDF" to download your CV.</div>
+        </>
+      );
+      if (activeTab === "cover") return (
+        <>
+          <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", flexWrap:"wrap", gap:10, marginBottom:14 }}>
+            <span style={{ color:"#f59e0b", fontSize:12, fontWeight:700, letterSpacing:"0.08em", textTransform:"uppercase" }}>✉️ Cover Letter</span>
+            <div style={{ display:"flex", gap:8 }}><CopyBtn text={r.coverLetter} id="cover" /><PdfBtn title={`Cover Letter — ${r.candidateName||""}`} content={r.coverLetter} subtitle={`${r.jobTitle} · ${r.company}`} /></div>
+          </div>
+          <pre style={S.pre}>{r.coverLetter}</pre>
+        </>
+      );
+      if (activeTab === "email") {
+        const em = r.email;
+        const emailTo = em.to || r.employerEmail;
+        const full = `To: ${emailTo}\nSubject: ${em.subject}\n\n${em.body}`;
+        return (
+          <>
+            <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", flexWrap:"wrap", gap:10, marginBottom:14 }}>
+              <span style={{ color:"#f59e0b", fontSize:12, fontWeight:700, letterSpacing:"0.08em", textTransform:"uppercase" }}>📨 Application Email</span>
+              <CopyBtn text={full} id="email" />
+            </div>
+            <div style={{ background:"rgba(0,0,0,0.4)", border:"1px solid rgba(255,255,255,0.07)", borderRadius:14, overflow:"hidden", marginBottom:16 }}>
+              {[["To", emailTo||"Email not found in advert", emailTo?"#f59e0b":"#ef4444"],["Subject", em.subject, "#f1f5f9"]].map(([label,val,col]) => (
+                <div key={label} style={{ padding:"12px 18px", borderBottom:"1px solid rgba(255,255,255,0.05)" }}>
+                  <div style={{ fontSize:10, color:"#334155", textTransform:"uppercase", letterSpacing:"0.1em", marginBottom:4, fontFamily:"'Courier New',monospace" }}>{label}</div>
+                  <div style={{ fontSize:14, color:col, fontWeight:600 }}>{val}</div>
+                </div>
+              ))}
+              <div style={{ padding:"16px 18px" }}>
+                <div style={{ fontSize:10, color:"#334155", textTransform:"uppercase", letterSpacing:"0.1em", marginBottom:12, fontFamily:"'Courier New',monospace" }}>Message</div>
+                <pre style={{ ...S.pre, background:"transparent", border:"none", padding:0 }}>{em.body}</pre>
+              </div>
+            </div>
+            {emailTo
+              ? <a href={`mailto:${emailTo}?subject=${encodeURIComponent(em.subject)}&body=${encodeURIComponent(em.body)}`} style={{ display:"flex", alignItems:"center", justifyContent:"center", gap:10, background:"linear-gradient(135deg,#f59e0b,#ef4444)", color:"#fff", fontWeight:900, fontSize:16, padding:"17px 24px", borderRadius:14, textDecoration:"none", fontFamily:"'Georgia',serif", boxShadow:"0 6px 24px rgba(245,158,11,0.25)" }}>📤 Open in Email App & Send</a>
+              : <div style={{ background:"rgba(239,68,68,0.08)", border:"1px solid rgba(239,68,68,0.2)", borderRadius:12, padding:"14px 18px", fontSize:13, color:"#fca5a5", fontFamily:"'Courier New',monospace" }}>⚠️ No email found in advert. Copy the message body and send manually.{r.employerPhone ? ` Phone: ${r.employerPhone}` : ""}</div>
+            }
+          </>
+        );
+      }
+      if (activeTab === "interview") return (
+        <>
+          <div style={{ color:"#f59e0b", fontSize:12, fontWeight:700, letterSpacing:"0.08em", textTransform:"uppercase", marginBottom:18 }}>🎯 Interview Questions & Model Answers</div>
+          <div style={{ display:"flex", flexDirection:"column", gap:14 }}>
+            {r.interviewQuestions.map((qa,i) => (
+              <div key={i} style={{ background:"rgba(0,0,0,0.35)", border:"1px solid rgba(255,255,255,0.07)", borderRadius:14, overflow:"hidden" }}>
+                <div style={{ background:"rgba(245,158,11,0.06)", borderBottom:"1px solid rgba(255,255,255,0.05)", padding:"13px 18px", display:"flex", gap:14, alignItems:"flex-start" }}>
+                  <div style={{ background:"linear-gradient(135deg,#f59e0b,#d97706)", borderRadius:"50%", width:26, height:26, display:"flex", alignItems:"center", justifyContent:"center", fontWeight:900, fontSize:12, color:"#000", flexShrink:0 }}>{i+1}</div>
+                  <span style={{ color:"#f1f5f9", fontWeight:700, fontSize:14, lineHeight:1.5 }}>{qa.question}</span>
+                </div>
+                <div style={{ padding:"14px 18px 16px 58px", fontSize:13, color:"#94a3b8", lineHeight:1.85, fontFamily:"'Courier New',monospace" }}>{qa.answer}</div>
+              </div>
+            ))}
+          </div>
+          <div style={{ marginTop:14, fontSize:12, color:"#1e293b", fontFamily:"'Courier New',monospace" }}>💡 Practice these aloud. Read the answer, then say it in your own words without reading.</div>
+        </>
+      );
+      if (activeTab === "gap") {
+        const g = r.skillsGap;
+        const score = g.matchScore||70;
+        const scoreColor = score>=70?"#4ade80":score>=50?"#f59e0b":"#ef4444";
+        return (
+          <>
+            <div style={{ color:"#f59e0b", fontSize:12, fontWeight:700, letterSpacing:"0.08em", textTransform:"uppercase", marginBottom:18 }}>📊 Skills Gap Analysis</div>
+            <div style={{ background:"rgba(0,0,0,0.4)", border:`1px solid ${scoreColor}20`, borderRadius:16, padding:"20px 24px", marginBottom:24, display:"flex", alignItems:"center", gap:22 }}>
+              <div style={{ position:"relative", width:90, height:90, flexShrink:0 }}>
+                <svg viewBox="0 0 36 36" width="90" height="90" style={{ transform:"rotate(-90deg)" }}>
+                  <circle cx="18" cy="18" r="14" fill="none" stroke="rgba(255,255,255,0.05)" strokeWidth="4"/>
+                  <circle cx="18" cy="18" r="14" fill="none" stroke={scoreColor} strokeWidth="4" strokeDasharray={`${(score/100)*87.96} 87.96`} strokeLinecap="round"/>
+                </svg>
+                <div style={{ position:"absolute", inset:0, display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center" }}>
+                  <span style={{ fontSize:21, fontWeight:900, color:scoreColor, lineHeight:1 }}>{score}%</span>
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize:20, fontWeight:900, color:"#f8fafc", letterSpacing:"-0.02em" }}>{score>=70?"Strong Match":score>=50?"Good Match":"Partial Match"}</div>
+                <div style={{ fontSize:13, color:"#475569", marginTop:5, fontFamily:"'Courier New',monospace" }}>Your fit for this specific role</div>
+                <div style={{ fontSize:12, color:"#334155", marginTop:4, fontFamily:"'Courier New',monospace" }}>{score>=70?"✓ Apply with confidence.":score>=50?"Apply and address the gaps.":"Consider upskilling first."}</div>
+              </div>
+            </div>
+            {[["strongMatches","✅ Strong Matches","#4ade80"],["partialMatches","⚡ Partial Matches","#f59e0b"],["gaps","⚠️ Gaps to Address","#ef4444"],["recommendations","💡 Recommendations","#60a5fa"]].map(([key,label,color]) =>
+              g[key]?.length > 0 && (
+                <div key={key} style={{ marginBottom:20 }}>
+                  <div style={{ color, fontSize:12, fontWeight:700, letterSpacing:"0.07em", textTransform:"uppercase", marginBottom:10 }}>{label}</div>
+                  {g[key].map((item,i) => <div key={i} style={{ background:"rgba(0,0,0,0.22)", border:`1px solid ${color}18`, borderRadius:10, padding:"11px 16px", fontSize:13, color:"#cbd5e1", lineHeight:1.7, marginBottom:8, display:"flex", gap:12, fontFamily:"'Courier New',monospace" }}><span style={{ color, flexShrink:0, fontWeight:700 }}>▸</span><span>{item}</span></div>)}
+                </div>
+              )
+            )}
+          </>
+        );
+      }
+    };
+
+    return (
+      <div style={S.app}>
+        <Header sub="Application Pack Ready ✓" />
+        <div style={{ maxWidth:700, margin:"0 auto", padding:"20px 16px 100px" }}>
+          <div style={{ background:"linear-gradient(135deg,rgba(34,197,94,0.08),rgba(245,158,11,0.06))", border:"1px solid rgba(34,197,94,0.2)", borderRadius:16, padding:"18px 20px", marginBottom:22, display:"flex", flexWrap:"wrap", justifyContent:"space-between", alignItems:"center", gap:14 }}>
+            <div>
+              <div style={{ color:"#4ade80", fontSize:11, fontWeight:700, letterSpacing:"0.1em", textTransform:"uppercase", marginBottom:5, fontFamily:"'Courier New',monospace" }}>✓ Application Pack Ready</div>
+              <div style={{ fontSize:19, fontWeight:900, color:"#f8fafc", letterSpacing:"-0.01em" }}>{r.jobTitle}</div>
+              <div style={{ fontSize:14, color:"#64748b", marginTop:3 }}>{r.company}{r.candidateName ? ` · For ${r.candidateName}` : ""}</div>
+              <div style={{ display:"flex", flexWrap:"wrap", gap:8, marginTop:10 }}>
+                {r.deadline && <div style={{ background:"rgba(245,158,11,0.1)", border:"1px solid rgba(245,158,11,0.2)", borderRadius:100, padding:"3px 12px", fontSize:11, color:"#f59e0b", fontFamily:"'Courier New',monospace" }}>⏰ {r.deadline}</div>}
+                {r.employerEmail && <div style={{ background:"rgba(96,165,250,0.08)", border:"1px solid rgba(96,165,250,0.2)", borderRadius:100, padding:"3px 12px", fontSize:11, color:"#60a5fa", fontFamily:"'Courier New',monospace" }}>📧 {r.employerEmail}</div>}
+                {r.employerPhone && <div style={{ background:"rgba(34,197,94,0.08)", border:"1px solid rgba(34,197,94,0.2)", borderRadius:100, padding:"3px 12px", fontSize:11, color:"#4ade80", fontFamily:"'Courier New',monospace" }}>📞 {r.employerPhone}</div>}
+              </div>
+            </div>
+            <div style={{ display:"flex", gap:8, flexWrap:"wrap" }}>
+              <button onClick={() => copy(shareText,"share")} style={{ background:"rgba(255,255,255,0.05)", border:"1px solid rgba(255,255,255,0.1)", color:"#94a3b8", borderRadius:10, padding:"9px 14px", fontSize:12, cursor:"pointer", fontFamily:"inherit", fontWeight:600 }}>{copied==="share"?"✓ Copied!":"🔗 Share"}</button>
+              <button onClick={resetApply} style={{ background:"rgba(255,255,255,0.05)", border:"1px solid rgba(255,255,255,0.1)", color:"#94a3b8", borderRadius:10, padding:"9px 14px", fontSize:12, cursor:"pointer", fontFamily:"inherit", fontWeight:600 }}>+ New</button>
+            </div>
+          </div>
+
+          <div style={{ display:"flex", gap:6, marginBottom:22, overflowX:"auto", paddingBottom:4 }}>
+            {TABS.map(tab => <button key={tab.id} onClick={() => setActiveTab(tab.id)} style={{ background:activeTab===tab.id?"linear-gradient(135deg,#f59e0b,#d97706)":"rgba(255,255,255,0.03)", color:activeTab===tab.id?"#000":"#475569", border:`1px solid ${activeTab===tab.id?"transparent":"rgba(255,255,255,0.07)"}`, borderRadius:10, padding:"9px 14px", fontSize:13, fontWeight:activeTab===tab.id?800:400, cursor:"pointer", fontFamily:"inherit", whiteSpace:"nowrap", transition:"all 0.15s" }}>{tab.icon} {tab.label}</button>)}
+          </div>
+
+          {renderTab()}
+
+          <div style={{ marginTop:28, background:"rgba(245,158,11,0.04)", border:"1px solid rgba(245,158,11,0.1)", borderRadius:14, padding:"16px 18px", fontSize:13, color:"#475569", lineHeight:1.8, fontFamily:"'Courier New',monospace" }}>
+            <strong style={{ color:"#f59e0b" }}>Before you send:</strong> Review all 5 tabs. Add specific numbers and real details from your experience. Use 🖨️ PDF on the CV tab to download a printable version.
+          </div>
+        </div>
+        <style>{`@keyframes spin{from{transform:rotate(0)}to{transform:rotate(360deg)}} ::-webkit-scrollbar{width:4px;height:4px} ::-webkit-scrollbar-thumb{background:#1e293b;border-radius:4px}`}</style>
+      </div>
+    );
+  }
+
+  // ── HISTORY ──────────────────────────────────────────────────────────────────
+  if (phase === "history") return (
+    <div style={S.app}>
+      <Header sub="Activity History" onBack={() => setPhase("home")} />
+      <div style={{ maxWidth:600, margin:"0 auto", padding:"24px 16px 80px" }}>
+        <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:20 }}>
+          <div style={{ fontSize:17, fontWeight:800, color:"#f1f5f9" }}>📋 Activity ({history.length})</div>
+          {history.length > 0 && <button onClick={async () => { setHistory([]); try { await window.storage.delete("az-v2"); } catch {} }} style={{ background:"transparent", border:"1px solid rgba(239,68,68,0.3)", color:"#ef4444", borderRadius:8, padding:"6px 14px", fontSize:12, cursor:"pointer", fontFamily:"inherit" }}>Clear All</button>}
+        </div>
+        {history.length === 0
+          ? <div style={{ textAlign:"center", color:"#334155", padding:"60px 20px", fontFamily:"'Courier New',monospace" }}><div style={{ fontSize:40, marginBottom:16 }}>📋</div>No activity yet. Start applying!</div>
+          : <div style={{ display:"flex", flexDirection:"column", gap:10 }}>
+              {history.map(h => (
+                <div key={h.id} style={{ background:"rgba(255,255,255,0.02)", border:"1px solid rgba(255,255,255,0.07)", borderRadius:14, padding:"16px 18px", display:"flex", justifyContent:"space-between", alignItems:"center", gap:12 }}>
+                  <div style={{ flex:1, minWidth:0 }}>
+                    {h.type==="search"
+                      ? <><div style={{ fontSize:11, color:"#60a5fa", fontFamily:"'Courier New',monospace", marginBottom:3 }}>🔍 Job Search</div><div style={{ fontWeight:800, color:"#f1f5f9", fontSize:15 }}>{h.role}</div><div style={{ color:"#64748b", fontSize:13 }}>{h.city} · {h.jobsFound} jobs found</div></>
+                      : <><div style={{ fontSize:11, color:"#f59e0b", fontFamily:"'Courier New',monospace", marginBottom:3 }}>✍️ Application</div><div style={{ fontWeight:800, color:"#f1f5f9", fontSize:15 }}>{h.jobTitle}</div><div style={{ color:"#64748b", fontSize:13 }}>{h.company}</div>{h.candidateName && <div style={{ color:"#334155", fontSize:12, marginTop:2, fontFamily:"'Courier New',monospace" }}>For: {h.candidateName}</div>}</>}
+                    <div style={{ color:"#1e293b", fontSize:11, marginTop:4, fontFamily:"'Courier New',monospace" }}>{h.date}</div>
+                  </div>
+                  {h.matchScore>0 && <MatchBadge score={h.matchScore} />}
+                </div>
+              ))}
+            </div>
+        }
+        <BigBtn onClick={() => setPhase("home")} style={{ marginTop:20 }}>+ Start New Application</BigBtn>
+      </div>
+    </div>
+  );
+
+  return null;
+}
+
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<ApplyZim />);
+  </script>
+</body>
+</html>
